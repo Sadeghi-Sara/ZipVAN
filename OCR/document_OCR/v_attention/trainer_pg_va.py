@@ -39,6 +39,8 @@ from basic.utils import edit_wer_from_list, nb_chars_from_list, nb_words_from_li
 import numpy as np
 import editdistance
 import re
+import os
+import json
 from torch.amp import autocast
 
 
@@ -186,11 +188,30 @@ class Manager(GenericTrainingManager):
                         break
 
                 metrics = self.compute_metrics(preds, batch_data["raw_labels"], metric_names, from_line=True)
+                if "pred" in metric_names:
+                    metrics["pred"] = [self.line_records(preds, batch_data)]
                 if "diff_len" in metric_names:
                     end_pred = [end_pred[k] if end_pred[k] is not None else i for k in range(len(end_pred))]
                     diff_len = np.array(end_pred)-np.array(batch_data["nb_lines"])
                     metrics["diff_len"] = diff_len
         return metrics
+
+    def line_records(self, preds, batch_data):
+        """
+        Ground-truth and predicted lines of each paragraph of the batch, for --save_lines.
+        """
+        records = list()
+        for j, lines in enumerate(preds):
+            pred = [LM_ind_to_str(self.dataset.charset, self.ctc_remove_successives_identical_ind(p), oov_symbol="")
+                    for p in lines]
+            records.append({"name": batch_data["names"][j], "gt": batch_data["line_raw"][j], "pred": pred})
+        return records
+
+    def output_pred(self, pred, set_name):
+        # pred: [records of line_records], gathered over the batches of the set
+        path = os.path.join(self.paths["results"], "lines_{}_{}.json".format(set_name, self.latest_epoch))
+        with open(path, "w", encoding="utf8") as f:
+            json.dump(pred[0], f, ensure_ascii=False, indent=1)
 
     def ctc_remove_successives_identical_ind(self, ind):
         res = []

@@ -104,6 +104,33 @@ cd OCR/document_OCR/v_attention
 python3 main_pg_va.py --preset zipvan --line_preset L6 --output_folder P_L6_1000_seed1111 --eval_only
 ```
 
+### Error analysis
+
+`--save_lines` also writes `lines_<set>_<epoch>.json` to the `results` folder, with the ground-truth and predicted lines of each paragraph. `line_errors.py` aligns the predicted lines with the ground-truth lines and separates the errors inside correctly found lines from line-level errors (missed, extra, merged, split or misread lines), as in Section V-E of the paper. `compare_systems.py` gives the CER and WER of several runs on the same paragraphs and, with `--examples`, the paragraphs where a run gains most over the first one and its worst paragraphs.
+
+```
+cd OCR/document_OCR/v_attention
+python3 main_pg_va.py --preset zipvan --line_preset L6 --output_folder P_L6_1000_seed1111 --eval_only --save_lines
+python3 main_pg_va.py --eval_only --save_lines
+python3 line_errors.py outputs/P_L6_1000_seed1111/results/lines_IAM-test_*.json
+python3 compare_systems.py outputs/van_iam_paragraph_learned_stop/results/lines_IAM-test_*.json outputs/P_L6_1000_seed1111/results/lines_IAM-test_*.json --examples 1
+```
+
+The second command evaluates VAN from its default output folder, `van_iam_paragraph_learned_stop`.
+
+### Speed and memory
+
+`--bench gpu` or `--bench cpu` reads the test paragraphs one at a time with the best checkpoint and writes the time per paragraph and the peak GPU memory to `results/bench_<device>_<precision>.txt`. The first 10 paragraphs are not timed, and data loading is not included. `--bench_n` limits the number of timed paragraphs (we used 50 on the CPU), and `--no_amp` runs VAN, which is trained with mixed precision, in fp32 on the GPU, as in Table V (on the CPU both models always run in fp32). The GPU should have no other job.
+
+```
+python3 main_pg_va.py --preset zipvan --line_preset L6 --output_folder P_L6_1000_seed1111 --bench gpu
+python3 main_pg_va.py --bench gpu --no_amp
+python3 main_pg_va.py --preset zipvan --line_preset L6 --output_folder P_L6_1000_seed1111 --bench cpu --bench_n 50
+python3 main_pg_va.py --bench cpu --bench_n 50
+```
+
+The training times in Table V are the time per epoch in `results/train_log.txt`, without the first epoch, times the number of epochs. A run of three epochs (`--max_epochs 3` with a new `--output_folder`) is enough to measure it.
+
 ## Trained models
 
 The checkpoints of the final models are in [release v1.0](https://github.com/Sadeghi-Sara/ZipVAN/releases/tag/v1.0): the three line models (`L6`) and the three paragraph models (`P_L6_1000`), with the `params` file of each paragraph run. Put a checkpoint in the `checkpoints` folder of its run and keep `best` in its file name, for example:
@@ -119,7 +146,7 @@ The code is based on VAN and is under the CeCILL-C license (`LICENSE_CeCILL-C.md
 
 ## Citation
 
-If you use this code, please cite VAN:
+If you use this code, please cite VAN and Zipformer:
 
 ```bibtex
 @ARTICLE{Coquenet2023a,
@@ -131,5 +158,12 @@ If you use this code, please cite VAN:
     number={1},
     pages={508-524},
     doi={10.1109/TPAMI.2022.3144899}
+}
+
+@INPROCEEDINGS{Yao2024,
+    author={Yao, Zengwei and Guo, Liyong and Yang, Xiaoyu and Kang, Wei and Kuang, Fangjun and Yang, Yifan and Jin, Zengrui and Lin, Long and Povey, Daniel},
+    booktitle={International Conference on Learning Representations (ICLR)},
+    title={Zipformer: A faster and better encoder for automatic speech recognition},
+    year={2024}
 }
 ```

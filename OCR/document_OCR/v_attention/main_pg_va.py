@@ -43,7 +43,47 @@ import torch
 import torch.multiprocessing as mp
 from glob import glob
 import argparse
+import os
+import time
+import numpy as np
 from basic.presets import LINE_PRESETS, PARAGRAPH_RECIPE, apply_preset
+
+
+def bench(model, dataset_name, device, nb_timed, set_name="test", nb_warmup=10):
+    """
+    Reads the paragraphs of a set one at a time and writes results/bench_<device>_<precision>.txt: time per
+    paragraph (the first nb_warmup paragraphs are not timed, data loading is not included) and peak GPU memory.
+    """
+    custom_name = "{}-{}".format(dataset_name, set_name)
+    model.dataset.generate_test_loader(custom_name, [(dataset_name, set_name), ])
+    for m in model.models.values():
+        m.eval()
+    on_gpu = device == "gpu" and torch.cuda.is_available()
+    times = list()
+    with torch.no_grad():
+        for i, batch_data in enumerate(model.dataset.test_loaders[custom_name]):
+            if i == nb_warmup and on_gpu:
+                torch.cuda.synchronize()
+                torch.cuda.reset_peak_memory_stats()
+            start = time.perf_counter()
+            model.evaluate_batch(batch_data, ["cer", "wer"])
+            if on_gpu:
+                torch.cuda.synchronize()
+            if i >= nb_warmup:
+                times.append(time.perf_counter() - start)
+            if nb_timed and len(times) >= nb_timed:
+                break
+    peak = torch.cuda.max_memory_allocated() / 2 ** 20 if on_gpu else float("nan")
+    nb_params = sum(p.numel() for m in model.models.values() for p in m.parameters())
+    hardware = torch.cuda.get_device_name(0) if on_gpu else "CPU, {} threads".format(torch.get_num_threads())
+    precision = "amp" if model.params["training_params"]["use_amp"] else "fp32"
+    line = "{}: {} paragraphs timed, {:.1f} ms per paragraph (median {:.1f} ms, 10% {:.1f} ms, 90% {:.1f} ms), " \
+           "peak GPU memory {:.0f} MB, {} parameters, {}, {}".format(
+               custom_name, len(times), 1000 * np.mean(times), 1000 * np.median(times),
+               1000 * np.percentile(times, 10), 1000 * np.percentile(times, 90), peak, nb_params, hardware, precision)
+    print(line, flush=True)
+    with open(os.path.join(model.paths["results"], "bench_{}_{}.txt".format(device, precision)), "w") as f:
+        f.write(line + "\n")
 
 
 def train_and_test(rank, params):
@@ -60,8 +100,15 @@ def train_and_test(rank, params):
     model.params["training_params"]["load_epoch"] = "best"
     model.load_model()
 
+    if params["training_params"].get("bench"):
+        for dataset_name in params["dataset_params"]["datasets"].keys():
+            bench(model, dataset_name, params["training_params"]["bench"], params["training_params"]["bench_n"])
+        return
+
     # compute metrics on train, valid and test sets (in eval conditions)
     metrics = ["cer", "wer", "diff_len", "time", "worst_cer"]
+    if params["training_params"].get("save_lines"):
+        metrics.append("pred")
     for dataset_name in params["dataset_params"]["datasets"].keys():
         for set_name in ["test", "valid", "train"]:
             model.predict("{}-{}".format(dataset_name, set_name), [(dataset_name, set_name), ], metrics, output=True)
@@ -77,9 +124,17 @@ if __name__ == "__main__":
     parser.add_argument("--output_folder", default=None, help="zipvan: default P_<line_preset>_seed<seed>")
     parser.add_argument("--eval_only", action="store_true", help="evaluate the best checkpoint of the output folder")
     parser.add_argument("--max_epochs", type=int, default=None, help="number of epochs, overrides the preset")
+    parser.add_argument("--save_lines", action="store_true",
+                        help="write the ground-truth and predicted lines of each paragraph to results/lines_*.json")
+    parser.add_argument("--bench", default=None, choices=["gpu", "cpu"],
+                        help="time the best checkpoint on the test paragraphs, one at a time")
+    parser.add_argument("--bench_n", type=int, default=0, help="number of timed paragraphs, 0 for all")
+    parser.add_argument("--no_amp", action="store_true", help="run in fp32 even if the preset uses mixed precision")
     parser.add_argument("--resume", action="store_true",
                         help="continue from the last checkpoint of the output folder instead of the best one")
     args = parser.parse_args()
+    if args.bench is not None:
+        args.eval_only = True
 
     if args.preset == "zipvan":
         seed = PARAGRAPH_RECIPE["manual_seed"] if args.seed is None else args.seed
@@ -265,6 +320,15 @@ if __name__ == "__main__":
         params["training_params"]["load_epoch"] = "last"
 
     params["training_params"]["eval_only"] = args.eval_only
+    params["training_params"]["save_lines"] = args.save_lines
+    params["training_params"]["bench"] = args.bench
+    params["training_params"]["bench_n"] = args.bench_n
+    if args.bench is not None:
+        # one paragraph at a time, as a deployed model reads them
+        params["training_params"]["batch_size"] = 1
+        params["training_params"]["force_cpu"] = args.bench == "cpu"
+    if args.no_amp:
+        params["training_params"]["use_amp"] = False
 
     if params["training_params"]["stop_mode"] == "learned":
         params["training_params"]["train_metrics"].append("loss_ce")

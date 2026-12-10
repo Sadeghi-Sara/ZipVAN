@@ -2,7 +2,8 @@ cff-version: 1.2.0
 title: 'ZipVAN: A Lightweight Handwritten Paragraph Recognition Model Leveraging ASR-Inspired Techniques'
 message: >-
   If you use this software, please cite it using the metadata from
-  this file, and cite the Vertical Attention Network it is built on.
+  this file, and cite the Vertical Attention Network and Zipformer
+  papers it builds on.
 type: software
 authors:
   - given-names: Sara
